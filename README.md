@@ -48,6 +48,10 @@ With `McpResourcesBackend(session, root, cache=True)` the backend keeps each fil
 
 Subscriptions are per URI and a stream's filter is fixed when it opens, so each newly cached file opens a stream for the larger set and closes the old one.
 
+## fast-agent: a local mirror
+
+fast-agent agents list and search files with their shell, so `mirror.py` mounts resources the other way round. `ResourceMirror` copies a resource subtree into a local folder and records each file's revision. The agent uses its shell and file tools on the copy. `sync()` writes changed files back with `ifMatch`, creates new ones with `ifNoneMatch: "*"`, deletes with `ifMatch`, then lists each directory and reads files whose listed revision changed. On a conflict the file gets the server's version and the agent's is kept as `<name>.mine`. On `notSupported` the file goes back to the server's version, with the agent's kept the same way. `run_fast_agent.py` runs the slide 15 layout with two fast-agent agents and syncs after each batch of tool calls, adding any notes to the tool results.
+
 ## Files
 
 - `mcp_resources_backend.py`: the backend, and `WireLog`, which records each request the client sends and the size of its JSON result.
@@ -55,8 +59,12 @@ Subscriptions are per URI and a stream's filter is fixed when it opens, so each 
 - `run.py`: one scripted task on the plain, wg and wg-reads servers, with a fake model that plays back fixed tool calls. No API calls.
 - `run_live.py`: the same task with `claude-opus-5-5`, `--servers plain wg wg-reads`. Needs `ANTHROPIC_API_KEY`.
 - `run_slide15.py`: the layout from slide 15 of the AGNTCon talk ([Unix Philosophy for AI Agents](https://hosted-files.sched.co/agntconmcpconeu26/eb/The%20Unix%20Philosophy%20for%20AI%20Agents%20-%20Filesystems%20as%20the%20Context%20Primitive%20-%202026-09-16.pdf#page=15)). Two agents run at once with `claude-opus-5-5`. Each mounts `/content/` from a server that answers writes with `notSupported` and `/thread/` from a shared writable server, over its own sessions, and keeps `/task/` in its own `StateBackend`. Both add to `/thread/themes.md`. `--mode cache` or `--mode plain`, and `--reads` for the additions above. Needs `ANTHROPIC_API_KEY`.
+- `mirror.py`, `run_fast_agent.py`: the fast-agent mirror above. `--reads` as in `run_slide15.py`. Needs `ANTHROPIC_API_KEY`.
+- `repro_cwd.py`: in fast-agent 0.10.79 an agent's `cwd` reaches its shell but not its file tools, which use the process folder. No API calls.
+- `check_same_turn.py`: one scripted turn with `edit_file` then `read_file` on the same file, against deepagents' `StateBackend`, `FilesystemBackend` and this backend. No API calls.
 - `tests/test_backend.py`: read-only behaviour, `ls` parity between servers, edit retry after a concurrent write, recursive delete.
 - `tests/test_reads.py`: edits from a read's revision, line-range reads, and `write_file` refused after another writer, without a cache.
+- `tests/test_mirror.py`: pull and push, a conflict between two mirrors, a refused change on a read-only server, pulls without revisions in reads.
 - `tests/test_slide15.py`: `notSupported` on `/content/`, a lost update on `/thread/` without the cache and its refusal with it, change events, and edits against the cached revision.
 
 ## Run

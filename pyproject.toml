@@ -2,10 +2,11 @@
 name = "mcp-ext-filesystems-deepagents-example"
 version = "0.0.0"
 description = "A deepagents backend over MCP Resources, using the Resource operations prototype when the server offers it"
-# 3.10 reached end of life on 2026-10-01. 3.11 is deepagents' floor.
-requires-python = ">=3.11"
+# 3.12 is fast-agent-mcp's floor, supported until 2028-10-31.
+requires-python = ">=3.12"
 dependencies = [
     "deepagents==0.7.44",
+    "fast-agent-mcp==0.10.79",
     "mcp>=2.3,<3",
     "mcp-ext-filesystems",
 ]
@@ -25,4 +26,4 @@ pythonpath = ["."]
 
 [tool.ruff]
 line-length = 120
-target-version = "py311"
+target-version = "py312"
