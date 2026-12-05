@@ -137,7 +137,9 @@ class McpResourcesBackend(BackendProtocol):
 
     def __init__(self, session: ClientSession, root: str, *, max_edit_retries: int = 3, cache: bool = False) -> None:
         self._session = session
-        self._root = root.rstrip("/")
+        # A scheme-only root such as `skill://` keeps its slashes. Other roots drop a trailing slash.
+        self._root = root if root.endswith("://") else root.rstrip("/")
+        self._sep = "" if self._root.endswith("://") else "/"
         self._ops = ResourceOperationsClient(session)
         self._max_edit_retries = max_edit_retries
         self.edit_conflicts = 0
@@ -180,12 +182,12 @@ class McpResourcesBackend(BackendProtocol):
 
     def _uri(self, path: str) -> str:
         rel = path.strip("/")
-        return f"{self._root}/{rel}" if rel else self._root
+        return f"{self._root}{self._sep}{rel}" if rel else self._root
 
     def _path(self, uri: str) -> str | None:
         if uri == self._root:
             return "/"
-        prefix = self._root + "/"
+        prefix = self._root + self._sep
         return "/" + uri[len(prefix) :] if uri.startswith(prefix) else None
 
     def _info(self, path: str, resource: Resource) -> FileInfo:

@@ -52,6 +52,10 @@ Subscriptions are per URI and a stream's filter is fixed when it opens, so each 
 
 fast-agent agents list and search files with their shell, so `mirror.py` mounts resources the other way round. `ResourceMirror` copies a resource subtree into a local folder and records each file's revision. The agent uses its shell and file tools on the copy. `sync()` writes changed files back with `ifMatch`, creates new ones with `ifNoneMatch: "*"`, deletes with `ifMatch`, then lists each directory and reads files whose listed revision changed. On a conflict the file gets the server's version and the agent's is kept as `<name>.mine`. On `notSupported` the file goes back to the server's version, with the agent's kept the same way. `run_fast_agent.py` runs the slide 15 layout with two fast-agent agents and syncs after each batch of tool calls, adding any notes to the tool results.
 
+## Skills as files
+
+`skills_server.py` serves three skills under the [Skills extension](https://github.com/modelcontextprotocol/ext-skills) (`skills/list`, `skills/get`, `resources/directory/read`). The generic backend and mirror take `directoryRead` from either extension, as the proposal's Listing section says, but this server serves directories only from each skill root down, so they find no skills on it. `SkillsBackend` in `skills_mount.py` is a read-only deepagents mount that finds skills with `skills/list`, lays each out at `/<name>/` for deepagents' `SkillsMiddleware`, answers listings from each entry, checks reads against the entry's digests, and can load the catalog with one call. `skills_check.py` compares the generic backend, the mirror, `SkillsBackend`, and fast-agent's own MCP skills install on the same server.
+
 ## Files
 
 - `mcp_resources_backend.py`: the backend, and `WireLog`, which records each request the client sends and the size of its JSON result.
@@ -65,6 +69,8 @@ fast-agent agents list and search files with their shell, so `mirror.py` mounts 
 - `tests/test_backend.py`: read-only behaviour, `ls` parity between servers, edit retry after a concurrent write, recursive delete.
 - `tests/test_reads.py`: edits from a read's revision, line-range reads, and `write_file` refused after another writer, without a cache.
 - `tests/test_mirror.py`: pull and push, a conflict between two mirrors, a refused change on a read-only server, pulls without revisions in reads.
+- `skills_server.py`, `skills_mount.py`, `skills_check.py`: the skills check above. No API calls.
+- `tests/test_skills.py`: the generic mount finds no skills, the skills-aware mount loads with one call, reads are verified, listings come from the entry.
 - `tests/test_slide15.py`: `notSupported` on `/content/`, a lost update on `/thread/` without the cache and its refusal with it, change events, and edits against the cached revision.
 
 ## Run
