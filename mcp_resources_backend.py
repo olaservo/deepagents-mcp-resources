@@ -49,7 +49,7 @@ from mcp_ext_filesystems import (
     RevisionMismatch,
     TextContents,
 )
-from mcp_ext_filesystems.wire import DIRECTORY_MIME_TYPE, EXTENSION_ID, BlobContents
+from mcp_ext_filesystems.wire import DIRECTORY_MIME_TYPE, BlobContents
 from mcp_types import INVALID_PARAMS, PaginatedRequestParams, Resource, TextResourceContents
 
 ASYNC_ONLY = "McpResourcesBackend is async only. Run the agent with ainvoke or astream."
@@ -111,9 +111,8 @@ class McpResourcesBackend(BackendProtocol):
 
     @property
     def _directory_read(self) -> bool:
-        caps = self._session.server_capabilities
-        settings = ((caps.extensions if caps else None) or {}).get(EXTENSION_ID) or {}
-        return bool(settings.get("directoryRead"))
+        # Either extension's directoryRead counts (proposal, Listing).
+        return self._ops.directory_read_supported()
 
     # Paths and URIs
 
