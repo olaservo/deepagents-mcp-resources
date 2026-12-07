@@ -1,15 +1,16 @@
-"""Two agents at once on the slide 15 layout, with a real model.
+"""Two agents at once on a shared thread, with a real model. The layout is from slide 15 of the AGNTCon talk
+"The Unix Philosophy for AI Agents".
 
 Each agent mounts /content/ (read-only, notSupported on writes) and /thread/ (shared) from two MCP servers, over
 its own client sessions, and keeps /task/ in its own StateBackend. Both read /thread/themes.md first and add to
 it last, so the second writer works from a stale copy.
 
-    ANTHROPIC_API_KEY=... uv run python run_slide15.py --mode cache --label cache-1
-    ANTHROPIC_API_KEY=... uv run python run_slide15.py --mode plain --label plain-1
+    ANTHROPIC_API_KEY=... uv run python -m experiments.two_agents --mode cache --label cache-1
+    ANTHROPIC_API_KEY=... uv run python -m experiments.two_agents --mode plain --label plain-1
 
-`--mode cache` runs the backends with `cache=True` inside `watching()`. `--mode plain` runs them as in run_live.py.
+`--mode cache` runs the backends with `cache=True` inside `watching()`. `--mode plain` runs them as in experiments/live.py.
 `--reads` serves revisions in read results and `resources/range/read` on both servers.
-Writes runs/slide15/<label>/: summary.md, one JSON per agent, the final themes.md, and an STS trace per agent.
+Writes runs/two-agents/<label>/: summary.md, one JSON per agent, the final themes.md, and an STS trace per agent.
 """
 
 from __future__ import annotations
@@ -31,11 +32,11 @@ from langchain_core.callbacks import AsyncCallbackHandler
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from mcp.client.client import Client
 
+from experiments.live import EFFORT, MODEL, cost, text_of, usage_of
+from fixtures.servers import content_server, thread_server
 from mcp_resources_backend import McpResourcesBackend, WireLog
-from run_live import EFFORT, MODEL, cost, text_of, usage_of
-from servers import content_server, thread_server
 
-RUNS = Path(__file__).parent / "runs" / "slide15"
+RUNS = Path(__file__).parent.parent / "runs" / "two-agents"
 
 PROMPT = """You are {name}, one of two agents triaging a bug queue at the same time. The other agent is {other}.
 
@@ -54,7 +55,7 @@ If a step cannot be done, say why and carry on. End with a short report of what 
 AGENTS = {
     "agent-a": {
         "assignment": "Find every ticket, open or archived, that mentions Safari, and quote the matching error line from the 2026-12-04 log.",
-        "change": "Assign T-101 to ola by changing its owner line.",
+        "change": "Assign T-101 to sam by changing its owner line.",
     },
     "agent-b": {
         "assignment": "Look at the open tickets that do not mention Safari, and quote any matching error line from the 2026-12-04 log.",
@@ -164,7 +165,7 @@ async def run_agent(
         "\n".join(
             json.dumps(line)
             for line in sts_lines(
-                f"deepagents-slide15-{out.name}-{name}", f"Slide 15 triage, {name}, {mode}", messages, started_ms
+                f"deepagents-two-agents-{out.name}-{name}", f"Two-agent triage, {name}, {mode}", messages, started_ms
             )
         )
         + "\n",
@@ -193,7 +194,7 @@ async def run_agent(
 
 
 def summary(label: str, mode: str, results: dict[str, Any], themes: str) -> str:
-    lines = [f"# Slide 15 run {label}: {MODEL}, effort {EFFORT}, backend mode {mode}", ""]
+    lines = [f"# Two-agent run {label}: {MODEL}, effort {EFFORT}, backend mode {mode}", ""]
     lines += [
         "| Agent | Model turns | Tool calls | Tool errors | /content/ MCP calls | /thread/ MCP calls | Edit conflicts | Cost |",
         "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",

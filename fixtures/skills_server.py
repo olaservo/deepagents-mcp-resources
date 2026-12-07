@@ -30,7 +30,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp_ext_filesystems import InvalidResourceUri, TextContents
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
-from servers import ReadableStore
+from fixtures.servers import ReadableStore
 
 SKILLS_EXTENSION = "io.modelcontextprotocol/skills"
 _VERSIONS = frozenset(MODERN_PROTOCOL_VERSIONS)

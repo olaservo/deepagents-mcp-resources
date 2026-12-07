@@ -4,7 +4,7 @@ Records, per model turn, the tool calls and the MCP calls behind them, plus toke
 runs/live-<server>.json, runs/live-summary.md and a Session Trace Simple Format file per server
 (runs/traces/<server>/trace-deepagents.jsonl) for the Hugging Face trace viewer.
 
-    ANTHROPIC_API_KEY=... uv run python run_live.py [--budget 4.0]
+    ANTHROPIC_API_KEY=... uv run python -m experiments.live [--budget 4.0]
 """
 
 from __future__ import annotations
@@ -26,10 +26,10 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMe
 from mcp.client.client import Client
 from mcp.server.mcpserver import MCPServer
 
+from fixtures.servers import plain_server, wg_server
 from mcp_resources_backend import McpResourcesBackend, WireLog
-from servers import plain_server, wg_server
 
-RUNS = Path(__file__).parent / "runs"
+RUNS = Path(__file__).parent.parent / "runs"
 MODEL = "claude-opus-5-5"
 EFFORT = "medium"
 # USD per million tokens for claude-opus-5-5: input, output, cache read, cache write (5 minute TTL, 1.25x input).
@@ -39,9 +39,9 @@ TASK = (
     "You are triaging a bug queue. Tickets are markdown files under /tickets/ and server logs are under /logs/.\n"
     "1. Find every ticket, open or archived, that mentions Safari.\n"
     "2. Check the 2026-12-04 log for the error related to the Safari login ticket and quote the log line.\n"
-    "3. Assign T-101 to ola by changing its owner line.\n"
+    "3. Assign T-101 to sam by changing its owner line.\n"
     "4. File a follow-up ticket /tickets/T-104.md for adding Safari 19 to the SSO test matrix, in the same format "
-    "as the other tickets, owner ola, status open.\n"
+    "as the other tickets, owner sam, status open.\n"
     "5. Delete /tickets/T-103.md, which is closed.\n"
     "If a step cannot be done, say why and carry on. End with a short report of what you did."
 )

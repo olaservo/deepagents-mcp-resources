@@ -1,4 +1,4 @@
-"""The slide 15 layout: read-only /content/, a /thread/ shared by two clients, and the revision cache."""
+"""The two-agent layout: read-only /content/, a /thread/ shared by two clients, and the revision cache."""
 
 from __future__ import annotations
 
@@ -6,8 +6,8 @@ import anyio
 import pytest
 from mcp.client.client import Client
 
+from fixtures.servers import THEMES, content_server, thread_server
 from mcp_resources_backend import CHANGED_SINCE_READ, READ_ONLY, McpResourcesBackend, WireLog
-from servers import THEMES, content_server, thread_server
 
 pytestmark = pytest.mark.anyio
 
@@ -35,7 +35,7 @@ async def test_content_refuses_changes_with_not_supported() -> None:
         backend = McpResourcesBackend(client.session, "mem://content", cache=True)
         assert backend.writable
         assert "Safari" in (await backend.aread("/tickets/T-101.md")).file_data["content"]  # type: ignore[index]
-        assert (await backend.aedit("/tickets/T-101.md", "owner: unassigned", "owner: ola")).error == READ_ONLY
+        assert (await backend.aedit("/tickets/T-101.md", "owner: unassigned", "owner: sam")).error == READ_ONLY
         assert (await backend.awrite("/tickets/T-105.md", "x")).error == READ_ONLY
         assert (await backend.adelete("/tickets/T-103.md")).error == READ_ONLY
 

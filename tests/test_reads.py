@@ -6,8 +6,8 @@ import pytest
 from mcp.client.client import Client
 from mcp_ext_filesystems import TextContents
 
+from fixtures.servers import thread_server, wg_server
 from mcp_resources_backend import CHANGED_SINCE_READ, McpResourcesBackend, WireLog
-from servers import thread_server, wg_server
 
 pytestmark = pytest.mark.anyio
 
@@ -27,10 +27,10 @@ async def test_edit_is_read_then_write_when_reads_carry_the_revision() -> None:
         log = WireLog()
         log.attach(client.session)
         backend = McpResourcesBackend(client.session, "mem://tickets")
-        result = await backend.aedit("/T-101.md", "owner: unassigned", "owner: ola")
+        result = await backend.aedit("/T-101.md", "owner: unassigned", "owner: sam")
     assert result.error is None
     assert methods(log) == ["read", "write"]
-    assert "owner: ola" in await store.text("mem://tickets/T-101.md")
+    assert "owner: sam" in await store.text("mem://tickets/T-101.md")
 
 
 async def test_edit_retries_when_the_read_revision_is_stale() -> None:
@@ -54,11 +54,11 @@ async def test_edit_retries_when_the_read_revision_is_stale() -> None:
             return data
 
         backend._fetch_rev = fetch_then_interfere  # type: ignore[method-assign]
-        result = await backend.aedit("/T-102.md", "owner: dana", "owner: ola")
+        result = await backend.aedit("/T-102.md", "owner: dana", "owner: sam")
     assert result.error is None and backend.edit_conflicts == 1
     assert methods(log) == ["read", "write (error)", "read", "write"]
     final = await store.text(uri)
-    assert "status: blocked" in final and "owner: ola" in final
+    assert "status: blocked" in final and "owner: sam" in final
 
 
 async def test_read_file_fetches_only_the_requested_lines() -> None:

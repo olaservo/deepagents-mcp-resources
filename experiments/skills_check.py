@@ -1,6 +1,6 @@
 """MCP skills as files: what each approach gets from the same Skills server. No model calls.
 
-    uv run python skills_check.py
+    uv run python -m experiments.skills_check
 
 1. Generic deepagents mount (`McpResourcesBackend` on `skill://`) as a deepagents skills source.
 2. Generic mirror (`ResourceMirror` on `skill://`).
@@ -40,11 +40,11 @@ from mcp.client.client import Client
 from mcp.shared.exceptions import MCPError
 from mcp_ext_filesystems import TextContents
 
+from fixtures.skills_server import OTHER_SKILLS, skills_server
 from mcp_resources_backend import McpResourcesBackend, WireLog
 from mirror import ResourceMirror
-from skills_server import OTHER_SKILLS, skills_server
 
-OUT = Path(__file__).parent / "runs" / "skills"
+OUT = Path(__file__).parent.parent / "runs" / "skills"
 LOG = (
     "".join(
         f"2026-12-04T10:{m:02d}:00Z INFO request ok\n"

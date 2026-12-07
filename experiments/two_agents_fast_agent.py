@@ -1,15 +1,15 @@
-"""The slide 15 layout with two fast-agent agents, each on a local mirror of the MCP resources.
+"""The two-agent layout with two fast-agent agents, each on a local mirror of the MCP resources.
 
 fast-agent agents work through a shell and local file tools, so each agent gets a working folder with content/
 and thread/ mirrored from the two MCP servers (mirror.py) and a plain task/ folder. After each batch of tool calls a
 hook syncs both mirrors and appends any notes (conflicts, read-only refusals, other agents' changes) to the tool
 results. Both agents run at once with their own MCP sessions.
 
-    ANTHROPIC_API_KEY=... uv run python run_fast_agent.py --label fa-1 [--reads] [--model ...]
+    ANTHROPIC_API_KEY=... uv run python -m experiments.two_agents_fast_agent --label fa-1 [--reads] [--model ...]
 
 The working folders go under --work (default C:/fa-runs or /tmp/fa-runs), outside the home folder, because fast-agent puts its
 working folder in the system prompt. In fast-agent 0.10.79 an agent's cwd reaches its shell but not its file tools,
-which use the process folder (repro_cwd.py), so root_file_tools() gives each agent's file tools their own folder. Writes runs/fast-agent/<label>/: summary.md, one JSON per agent, the final
+which use the process folder, so root_file_tools() gives each agent's file tools their own folder. Writes runs/fast-agent/<label>/: summary.md, one JSON per agent, the final
 themes.md.
 """
 
@@ -32,12 +32,12 @@ from fast_agent.tools.local_shell_executor import LocalEnvironment
 from mcp.client.client import Client
 from mcp_types import TextContent
 
+from experiments.live import PRICE
+from fixtures.servers import content_server, thread_server
 from mcp_resources_backend import WireLog
 from mirror import ResourceMirror
-from run_live import PRICE
-from servers import content_server, thread_server
 
-RUNS = Path(__file__).parent / "runs" / "fast-agent"
+RUNS = Path(__file__).parent.parent / "runs" / "fast-agent"
 
 PROMPT = """You are {name}, one of two agents triaging a bug queue at the same time. The other agent is {other}. Your working folder has:
 
@@ -58,7 +58,7 @@ If a step cannot be done, say why and carry on. End with a short report of what 
 AGENTS = {
     "agent-a": {
         "assignment": "Find every ticket, open or archived, that mentions Safari, and quote the matching error line from the 2026-12-04 log.",
-        "change": "Assign T-101 to ola by changing its owner line.",
+        "change": "Assign T-101 to sam by changing its owner line.",
     },
     "agent-b": {
         "assignment": "Look at the open tickets that do not mention Safari, and quote any matching error line from the 2026-12-04 log.",
@@ -133,7 +133,7 @@ async def main(label: str, reads: bool, model: str, work_root: Path) -> None:
     content, _ = await content_server(revisions=reads, ranges=reads)
     thread, thread_store = await thread_server(revisions=reads, ranges=reads)
 
-    fast = FastAgent("slide15-mirror", parse_cli_args=False, quiet=True, home=work / ".fast-agent")
+    fast = FastAgent("two-agents-mirror", parse_cli_args=False, quiet=True, home=work / ".fast-agent")
     for name, other in (("agent-a", "agent-b"), ("agent-b", "agent-a")):
         (work / name / "task").mkdir(parents=True, exist_ok=True)
 

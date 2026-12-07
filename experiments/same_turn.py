@@ -3,7 +3,7 @@
 One model turn holds two tool calls on /notes.md: edit_file, then read_file. Each backend runs the same script
 ten times, and the script reports how often the read showed the edit.
 
-    uv run python check_same_turn.py
+    uv run python -m experiments.same_turn
 """
 
 from __future__ import annotations
@@ -18,9 +18,9 @@ from deepagents.backends import CompositeBackend, FilesystemBackend, StateBacken
 from langchain_core.messages import AIMessage, ToolMessage
 from mcp.client.client import Client
 
+from experiments.scripted import ScriptedModel
+from fixtures.servers import thread_server
 from mcp_resources_backend import McpResourcesBackend
-from run import ScriptedModel
-from servers import thread_server
 
 BEFORE = "# Notes\n\nstatus: open\n"
 

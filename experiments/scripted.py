@@ -3,7 +3,7 @@
 The model is a fake that plays back a fixed list of tool calls, so the run makes no API calls and both servers
 see the same requests from the agent. Results go to runs/<server>.json and runs/summary.md.
 
-    uv run python run.py
+    uv run python -m experiments.scripted
 """
 
 from __future__ import annotations
@@ -24,10 +24,10 @@ from langchain_core.messages import AIMessage, ToolMessage
 from mcp.client.client import Client
 from mcp.server.mcpserver import MCPServer
 
+from fixtures.servers import plain_server, wg_server
 from mcp_resources_backend import McpResourcesBackend, WireLog
-from servers import plain_server, wg_server
 
-RUNS = Path(__file__).parent / "runs"
+RUNS = Path(__file__).parent.parent / "runs"
 
 # Triage the Safari login ticket: find related tickets, check the log around the error, assign the ticket,
 # file a follow-up, and list what is there now.
@@ -35,12 +35,12 @@ SCRIPT: list[tuple[str, dict[str, Any]]] = [
     ("ls", {"path": "/tickets"}),
     ("grep", {"pattern": "Safari", "path": "/tickets", "output_mode": "content"}),
     ("read_file", {"file_path": "/logs/2026-12-04.log", "offset": 38, "limit": 5}),
-    ("edit_file", {"file_path": "/tickets/T-101.md", "old_string": "owner: unassigned", "new_string": "owner: ola"}),
+    ("edit_file", {"file_path": "/tickets/T-101.md", "old_string": "owner: unassigned", "new_string": "owner: sam"}),
     (
         "write_file",
         {
             "file_path": "/tickets/T-104.md",
-            "content": "# T-104 Add Safari 19 to SSO test matrix\n\nstatus: open\nowner: ola\n\nFollow-up to T-101.\n",
+            "content": "# T-104 Add Safari 19 to SSO test matrix\n\nstatus: open\nowner: sam\n\nFollow-up to T-101.\n",
         },
     ),
     ("glob", {"pattern": "**/*.md", "path": "/tickets"}),

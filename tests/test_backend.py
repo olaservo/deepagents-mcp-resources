@@ -4,8 +4,8 @@ import pytest
 from mcp.client.client import Client
 from mcp_ext_filesystems import TextContents
 
+from fixtures.servers import plain_server, wg_server
 from mcp_resources_backend import McpResourcesBackend, WireLog
-from servers import plain_server, wg_server
 
 pytestmark = pytest.mark.anyio
 
@@ -59,13 +59,13 @@ async def test_edit_retries_after_a_concurrent_write() -> None:
             return data
 
         backend._fetch = fetch_then_interfere  # type: ignore[method-assign]
-        result = await backend.aedit("/T-102.md", "owner: dana", "owner: ola")
+        result = await backend.aedit("/T-102.md", "owner: dana", "owner: sam")
 
     assert result.error is None and result.occurrences == 1
     assert backend.edit_conflicts == 1
     final = await store.text(uri)
     # Both changes survive: the other writer's and the agent's.
-    assert "status: blocked" in final and "owner: ola" in final
+    assert "status: blocked" in final and "owner: sam" in final
     writes = [c for c in log.calls if c.method == "resources/write"]
     assert [bool(c.error) for c in writes] == [True, False]
 

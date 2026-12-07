@@ -1,6 +1,6 @@
-# deepagents backend over MCP Resources
+# deepagents over MCP Resources
 
-`McpResourcesBackend` serves the file tools of [deepagents](https://github.com/langchain-ai/deepagents) (`ls`, `read_file`, `grep`, `glob`, `write_file`, `edit_file`, `delete`) from an MCP server's resources. It plugs in as a `CompositeBackend` route, so deepagents needs no changes:
+An agent's file tools, backed by an MCP server's resources. `McpResourcesBackend` serves [deepagents](https://github.com/langchain-ai/deepagents)' `ls`, `read_file`, `grep`, `glob`, `write_file`, `edit_file` and `delete` from MCP resources, with no changes to deepagents:
 
 ```python
 backend = CompositeBackend(
@@ -10,11 +10,54 @@ backend = CompositeBackend(
 agent = create_deep_agent(model=model, backend=backend)
 ```
 
-Against a server with only core `resources/list` and `resources/read`, the backend is read-only. Against a server that advertises the [Resource operations](https://github.com/modelcontextprotocol/experimental-ext-filesystems/blob/main/docs/proposals/resource-operations.md) extension, `ls` uses `resources/directory/read`, and writes, edits and deletes use `resources/stat`, `resources/write` and `resources/delete` with revision preconditions.
+On a server with only core `resources/list` and `resources/read` the mount is read-only. On a server with the [Resource operations](https://github.com/modelcontextprotocol/experimental-ext-filesystems/blob/main/docs/proposals/resource-operations.md) extension proposed by the [MCP Filesystems Working Group](https://github.com/modelcontextprotocol/experimental-ext-filesystems), writes, edits and deletes go through `resources/write` and `resources/delete` with revision preconditions.
 
-**Status:** Experimental. An experiment for the [MCP Filesystems Working Group](https://github.com/modelcontextprotocol/experimental-ext-filesystems), kept outside the WG repo. It runs against the WG's prototype SDK (`python/sdk/` there), pinned in `pyproject.toml` to the [`sdk/read-revision-range-read`](https://github.com/modelcontextprotocol/experimental-ext-filesystems/tree/sdk/read-revision-range-read) branch, which adds two things beyond the strawman (below) on top of a client fix from [`sdk/directory-read-either-extension`](https://github.com/modelcontextprotocol/experimental-ext-filesystems/tree/sdk/directory-read-either-extension). "The proposal" below is the WG's [Resource operations strawman](https://github.com/modelcontextprotocol/experimental-ext-filesystems/blob/main/docs/proposals/resource-operations.md), and PS*n* is a [problem statement](https://github.com/modelcontextprotocol/experimental-ext-filesystems/blob/main/docs/problem-statements.md).
+This is an experiment, built to see what that proposal looks like from an agent framework, not a library. It also has a local-mirror version for fast-agent and a skills-aware mount for the MCP Skills extension. [openai/mcpfs](https://github.com/openai/mcpfs) does something related at the operating-system level: it mounts MCP servers as a read-only filesystem over FUSE.
 
-## How each tool maps
+## What it showed
+
+On in-process test servers, with a scripted model and with `claude-opus-5-5`:
+
+- A five-line `read_file` fetches the whole file: 3,475 bytes on the wire for a 312-character result. With a line-range read (`resources/range/read`, an addition tried here) it was 502 bytes. In every live run the model read whole files anyway.
+- An edit takes three calls, `stat`, `read` and `write`, because read results carry no revision. With the revision in read results it takes two.
+- With two agents sharing a file, the revision preconditions caught a real write conflict in both cache runs. The backend reread and retried, and the model never saw it.
+- Agents found out a folder was read-only only by trying to write to it. The proposal has no way to say so up front yet.
+- Per-URI subscriptions meant a new `subscriptions/listen` stream for each newly cached file, five per agent. The fast-agent mirror polls instead, at 31 to 54 MCP calls per agent against 10 to 15 for the deepagents mount.
+- An `edit_file` and a `read_file` on the same file in one turn can return the old file. That comes from deepagents, which does the same on its own backends ([deepagents#6983](https://github.com/langchain-ai/deepagents/issues/6983)).
+- A generic mount finds no skills on a Skills server, which serves directories only from each skill root down. A skills-aware mount loads the catalog in one `skills/list` call and checks each file against its digest.
+
+## Layout
+
+- `mcp_resources_backend.py`: the backend, and `WireLog`, which records each request and the size of its result.
+- `mirror.py`: `ResourceMirror`, which copies a resource subtree into a local folder and syncs changes back, for agents that work through a shell.
+- `skills_mount.py`: `SkillsBackend`, a read-only deepagents mount of an MCP Skills server.
+- `fixtures/`: the test servers. `servers.py` serves the same files on a plain server and a server with the extension, plus the read-only and shared servers for the two-agent runs. `skills_server.py` serves three skills.
+- `experiments/`: the runs, each started with `uv run python -m experiments.<name>`.
+  - `scripted`: one task on each server with a fake model that plays back fixed tool calls. No API calls.
+  - `live`: the same task with `claude-opus-5-5`. Needs `ANTHROPIC_API_KEY`.
+  - `two_agents`: two agents at once, each with a read-only `/content/`, a shared `/thread/` and a private `/task/`, both adding to `/thread/themes.md`. `--mode cache` or `--mode plain`, and `--reads` for the read additions. The layout is from slide 15 of the AGNTCon talk [The Unix Philosophy for AI Agents](https://hosted-files.sched.co/agntconmcpconeu26/eb/The%20Unix%20Philosophy%20for%20AI%20Agents%20-%20Filesystems%20as%20the%20Context%20Primitive%20-%202026-09-16.pdf#page=15). Needs `ANTHROPIC_API_KEY`.
+  - `two_agents_fast_agent`: the same layout with two fast-agent agents on local mirrors. Needs `ANTHROPIC_API_KEY`.
+  - `same_turn`: one scripted turn with `edit_file` then `read_file` on the same file, on deepagents' own backends and this one. No API calls.
+  - `skills_check`: the generic mount, the mirror, the skills-aware mount and fast-agent's own skills install on one Skills server. No API calls.
+- `tests/`: the backend, reads, mirror, skills and two-agent behaviour, with no API calls.
+
+Results go to `runs/`, which is not committed.
+
+## Run
+
+```bash
+uv sync
+uv run pytest
+uv run python -m experiments.scripted
+```
+
+Requires Python 3.12 or later. The WG's prototype SDK (`python/sdk/` in the WG repo) is a git dependency in `pyproject.toml`, pinned to a commit on the [`sdk/read-revision-range-read`](https://github.com/modelcontextprotocol/experimental-ext-filesystems/tree/sdk/read-revision-range-read) branch. That branch adds the two read additions below, on top of a client fix from [`sdk/directory-read-either-extension`](https://github.com/modelcontextprotocol/experimental-ext-filesystems/tree/sdk/directory-read-either-extension). Neither is merged yet, and the pin should move to a commit on the WG's `main` once they are.
+
+## Details
+
+"The proposal" is the WG's [Resource operations strawman](https://github.com/modelcontextprotocol/experimental-ext-filesystems/blob/main/docs/proposals/resource-operations.md), and PS*n* is one of its [problem statements](https://github.com/modelcontextprotocol/experimental-ext-filesystems/blob/main/docs/problem-statements.md).
+
+### How each tool maps
 
 | Tool | Core MCP only | With Resource operations |
 | :--- | :--- | :--- |
@@ -26,18 +69,18 @@ Against a server with only core `resources/list` and `resources/read`, the backe
 | `edit_file` | Refused | `resources/read`, replace, `resources/write` with `ifMatch` on the revision in the read result. Without one, `resources/stat` first. Retries on `revisionMismatch` |
 | `delete` | Refused | `resources/stat`, then `resources/delete` with `ifMatch`. A directory is walked and each file deleted |
 
-The backend is async only. Run the agent with `ainvoke` or `astream`.
+The backend walks directories when either the Resource operations extension or the Skills extension declares `directoryRead`, as the proposal's Listing section says. It is async only. Run the agent with `ainvoke` or `astream`.
 
-## Additions to the strawman
+### Read additions
 
 Both are on the pinned SDK branch only, to measure what they save:
 
-- **Revision in read results.** `ResourceStore` gets a `read` method that returns contents and revision together. `servers.py`'s `RevisionedReads` serves `resources/read` from the store with the revision in `contents[]._meta`. It overrides `MCPServer.read_resource`, because an extension cannot add per-read `_meta` ("SDK extension points" 3 in the proposal).
+- **Revision in read results.** `ResourceStore` gets a `read` method that returns contents and revision together. `fixtures/servers.py`'s `RevisionedReads` serves `resources/read` from the store with the revision in `contents[]._meta`. It overrides `MCPServer.read_resource`, because an extension cannot add per-read `_meta` ("SDK extension points" 3 in the proposal).
 - **`resources/range/read`.** `ResourceOperations(range_read=True)` advertises `rangeRead` and serves `{uri, lines: {offset, limit}, ifMatch?}`. The result has the lines, the revision, `totalLines`, `size` and `nextOffset`. `ifMatch` pins a sequence of partial reads to one revision. Lines are what agents' file tools count (PS3 lists bytes, lines and cursors as options).
 
-`wg_server(revisions=True, ranges=True)` turns both on. `run.py` runs it as `wg-reads`.
+`wg_server(revisions=True, ranges=True)` turns both on. The experiments run it as the `wg-reads` server, next to `plain` and `wg`.
 
-## Cache
+### Cache
 
 With `McpResourcesBackend(session, root, cache=True)` the backend keeps each file it reads or writes, with its revision:
 
@@ -48,35 +91,14 @@ With `McpResourcesBackend(session, root, cache=True)` the backend keeps each fil
 
 Subscriptions are per URI and a stream's filter is fixed when it opens, so each newly cached file opens a stream for the larger set and closes the old one.
 
-## fast-agent: a local mirror
+### fast-agent: a local mirror
 
-fast-agent agents list and search files with their shell, so `mirror.py` mounts resources the other way round. `ResourceMirror` copies a resource subtree into a local folder and records each file's revision. The agent uses its shell and file tools on the copy. `sync()` writes changed files back with `ifMatch`, creates new ones with `ifNoneMatch: "*"`, deletes with `ifMatch`, then lists each directory and reads files whose listed revision changed. On a conflict the file gets the server's version and the agent's is kept as `<name>.mine`. On `notSupported` the file goes back to the server's version, with the agent's kept the same way. `run_fast_agent.py` runs the slide 15 layout with two fast-agent agents and syncs after each batch of tool calls, adding any notes to the tool results.
+fast-agent agents list and search files with their shell, so `mirror.py` mounts resources the other way round. `ResourceMirror` copies a resource subtree into a local folder and records each file's revision. The agent uses its shell and file tools on the copy. `sync()` writes changed files back with `ifMatch`, creates new ones with `ifNoneMatch: "*"`, deletes with `ifMatch`, then lists each directory and reads files whose listed revision changed. On a conflict the file gets the server's version and the agent's is kept as `<name>.mine`. On `notSupported` the file goes back to the server's version, with the agent's kept the same way. `experiments/two_agents_fast_agent.py` syncs after each batch of tool calls and adds any notes to the tool results.
 
-## Skills as files
+### Skills as files
 
-`skills_server.py` serves three skills under the [Skills extension](https://github.com/modelcontextprotocol/ext-skills) (`skills/list`, `skills/get`, `resources/directory/read`). The generic backend and mirror take `directoryRead` from either extension, as the proposal's Listing section says, but this server serves directories only from each skill root down, so they find no skills on it. `SkillsBackend` in `skills_mount.py` is a read-only deepagents mount that finds skills with `skills/list`, lays each out at `/<name>/` for deepagents' `SkillsMiddleware`, answers listings from each entry, checks reads against the entry's digests, and can load the catalog with one call. `skills_check.py` compares the generic backend, the mirror, `SkillsBackend`, and fast-agent's own MCP skills install on the same server.
+`fixtures/skills_server.py` serves three skills under the [Skills extension](https://github.com/modelcontextprotocol/ext-skills) (`skills/list`, `skills/get`, `resources/directory/read`). It serves directories only from each skill root down, so the generic backend and mirror find no skills on it. `SkillsBackend` finds skills with `skills/list`, lays each out at `/<name>/` for deepagents' `SkillsMiddleware`, answers listings from each entry, checks reads against the entry's digests, and can load the catalog with one call. `experiments/skills_check.py` compares it with the generic backend, the mirror and fast-agent's own MCP skills install.
 
-## Files
+## License
 
-- `mcp_resources_backend.py`: the backend, and `WireLog`, which records each request the client sends and the size of its JSON result.
-- `servers.py`: the same files on two servers. `plain_server()` has static resources only. `wg_server()` serves Resource operations over an `InMemoryStore`, plus a `resources/read` template (see "SDK extension points" 3 in the proposal).
-- `run.py`: one scripted task on the plain, wg and wg-reads servers, with a fake model that plays back fixed tool calls. No API calls.
-- `run_live.py`: the same task with `claude-opus-5-5`, `--servers plain wg wg-reads`. Needs `ANTHROPIC_API_KEY`.
-- `run_slide15.py`: the layout from slide 15 of the AGNTCon talk ([Unix Philosophy for AI Agents](https://hosted-files.sched.co/agntconmcpconeu26/eb/The%20Unix%20Philosophy%20for%20AI%20Agents%20-%20Filesystems%20as%20the%20Context%20Primitive%20-%202026-09-16.pdf#page=15)). Two agents run at once with `claude-opus-5-5`. Each mounts `/content/` from a server that answers writes with `notSupported` and `/thread/` from a shared writable server, over its own sessions, and keeps `/task/` in its own `StateBackend`. Both add to `/thread/themes.md`. `--mode cache` or `--mode plain`, and `--reads` for the additions above. Needs `ANTHROPIC_API_KEY`.
-- `mirror.py`, `run_fast_agent.py`: the fast-agent mirror above. `--reads` as in `run_slide15.py`. Needs `ANTHROPIC_API_KEY`.
-- `repro_cwd.py`: in fast-agent 0.10.79 an agent's `cwd` reaches its shell but not its file tools, which use the process folder. No API calls.
-- `check_same_turn.py`: one scripted turn with `edit_file` then `read_file` on the same file, against deepagents' `StateBackend`, `FilesystemBackend` and this backend. No API calls.
-- `tests/test_backend.py`: read-only behaviour, `ls` parity between servers, edit retry after a concurrent write, recursive delete.
-- `tests/test_reads.py`: edits from a read's revision, line-range reads, and `write_file` refused after another writer, without a cache.
-- `tests/test_mirror.py`: pull and push, a conflict between two mirrors, a refused change on a read-only server, pulls without revisions in reads.
-- `skills_server.py`, `skills_mount.py`, `skills_check.py`: the skills check above. No API calls.
-- `tests/test_skills.py`: the generic mount finds no skills, the skills-aware mount loads with one call, reads are verified, listings come from the entry.
-- `tests/test_slide15.py`: `notSupported` on `/content/`, a lost update on `/thread/` without the cache and its refusal with it, change events, and edits against the cached revision.
-
-## Run
-
-```bash
-uv sync
-uv run pytest
-uv run python run.py
-```
+Apache License 2.0. See [LICENSE](LICENSE).

@@ -6,10 +6,10 @@ import pytest
 from mcp.client.client import Client
 from mcp_ext_filesystems import TextContents
 
+from experiments.skills_check import load_skills
+from fixtures.skills_server import skills_server
 from mcp_resources_backend import McpResourcesBackend, WireLog
-from skills_check import load_skills
 from skills_mount import SkillsBackend
-from skills_server import skills_server
 
 pytestmark = pytest.mark.anyio
 

@@ -7,8 +7,8 @@ from pathlib import Path
 import pytest
 from mcp.client.client import Client
 
+from fixtures.servers import content_server, thread_server
 from mirror import MINE, ResourceMirror
-from servers import content_server, thread_server
 
 pytestmark = pytest.mark.anyio
 
@@ -64,14 +64,14 @@ async def test_read_only_server_refuses_and_restores(tmp_path: Path) -> None:
         mirror = ResourceMirror(client.session, "mem://content", tmp_path, "content/")
         await mirror.sync()
         ticket = tmp_path / "tickets" / "T-101.md"
-        ticket.write_text(ticket.read_text().replace("owner: unassigned", "owner: ola"))
+        ticket.write_text(ticket.read_text().replace("owner: unassigned", "owner: sam"))
         (tmp_path / "tickets" / "T-103.md").unlink()
         notes = await mirror.sync()
     assert any("T-101.md is read-only" in n for n in notes)
     assert any("T-103.md is read-only" in n for n in notes)
     assert "owner: unassigned" in ticket.read_text()
     assert (tmp_path / "tickets" / "T-103.md").exists()
-    assert "owner: ola" in (tmp_path / "tickets" / f"T-101.md{MINE}").read_text()
+    assert "owner: sam" in (tmp_path / "tickets" / f"T-101.md{MINE}").read_text()
     assert "owner: unassigned" in await store.text("mem://content/tickets/T-101.md")
 
 
