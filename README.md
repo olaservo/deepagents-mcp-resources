@@ -20,9 +20,9 @@ On in-process test servers, with a scripted model and with `claude-opus-5-5`:
 
 - A five-line `read_file` fetches the whole file: 3,475 bytes on the wire for a 312-character result. With a line-range read (`resources/range/read`, an addition tried here) it was 526 bytes. In every live run the model read whole files anyway.
 - An edit takes three calls, `stat`, `read` and `write`, because read results carry no revision. With the revision in read results it takes two.
-- With two agents sharing a file, the revision preconditions caught a real write conflict in both cache runs. The backend reread and retried, and the model never saw it.
+- With two agents sharing a file, the revision preconditions caught real write conflicts in every cache run. The backend reread and retried, and the model never saw them. No write overwrote another agent's change. Combined with deepagents' stale same-turn read (below), the hidden retry made one agent think its edit was lost and add it again.
 - Agents found out a folder was read-only only by trying to write to it. The proposal has no way to say so up front yet.
-- Per-URI subscriptions meant a new `subscriptions/listen` stream for each newly cached file, five per agent. The fast-agent mirror polls instead, at 31 to 54 MCP calls per agent against 10 to 15 for the deepagents mount.
+- Per-URI subscriptions meant a new `subscriptions/listen` stream for each newly cached file, five per agent. The fast-agent mirror polls instead, at 33 to 58 MCP calls per agent on the read-only folder against 10 to 20 for the deepagents mount.
 - An `edit_file` and a `read_file` on the same file in one turn can return the old file. That comes from deepagents, which does the same on its own backends ([deepagents#6983](https://github.com/langchain-ai/deepagents/issues/6983)).
 - A generic mount finds no skills on a Skills server, which serves directories only from each skill root down. A skills-aware mount loads the catalog in one `skills/list` call and checks each file against its digest.
 
@@ -67,7 +67,7 @@ Requires Python 3.12 or later. The WG's prototype SDK (`python/sdk/` in the WG r
 | `glob` | `resources/list`, matched locally | Walk with `resources/directory/read`, matched locally |
 | `write_file` | Refused | On a file the agent read or wrote, when the backend knows its revision: `resources/write` with `ifMatch` on that revision. Otherwise `ifNoneMatch: "*"`, and if the file exists, write again with `ifMatch` set to the `currentRevision` from the error |
 | `edit_file` | Refused | `resources/read`, replace, `resources/write` with `ifMatch` on the revision in the read result. Without one, `resources/stat` first. Retries on `revisionMismatch` |
-| `delete` | Refused | `resources/stat`, then `resources/delete` with `ifMatch`. A directory is walked and each file deleted |
+| `delete` | Refused | `resources/delete` with `ifMatch` on the revision the agent read or wrote. On a file it has not read, `resources/stat` first. A directory is walked and each file deleted |
 
 The backend walks directories when either the Resource operations extension or the Skills extension declares `directoryRead`, as the proposal's Listing section says. It is async only. Run the agent with `ainvoke` or `astream`.
 
