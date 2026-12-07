@@ -36,6 +36,10 @@ from mcp_types import TextResourceContents
 MINE = ".mine"
 
 
+class _NotText(Exception):
+    pass
+
+
 def _digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -57,6 +61,8 @@ class ResourceMirror:
     """How notes name this mirror, for example `thread/`."""
     manifest: dict[str, _Entry] = field(default_factory=dict)
     stats: Counter[str] = field(default_factory=Counter)
+    skipped: set[str] = field(default_factory=set)
+    """Server files that are not text, left out of the mirror."""
 
     def __post_init__(self) -> None:
         self._ops = ResourceOperationsClient(self.session)
@@ -83,12 +89,18 @@ class ResourceMirror:
     # Server side
 
     async def _listing(self) -> dict[str, tuple[str | None, str | None]]:
-        """Every file under the root: relative path to (listed revision, MIME type)."""
+        """Every file under the root: relative path to (listed revision, MIME type). A missing root is empty."""
         files: dict[str, tuple[str | None, str | None]] = {}
         pending = [self.root]
         while pending:
             uri = pending.pop()
-            for resource in await self._ops.read_directory(uri):
+            try:
+                children = await self._ops.read_directory(uri)
+            except ResourceNotFound:
+                if uri == self.root:
+                    break
+                raise
+            for resource in children:
                 if resource.mime_type == DIRECTORY_MIME_TYPE:
                     pending.append(resource.uri)
                 else:
@@ -112,21 +124,30 @@ class ResourceMirror:
             revision = (await self._ops.stat(uri)).revision
             result = await self.session.read_resource(uri)
             contents = result.contents[0]
-        assert isinstance(contents, TextResourceContents), "the mirror handles text resources only"
         self.stats["reads"] += 1
+        if not isinstance(contents, TextResourceContents):
+            raise _NotText(rel)
         return contents.text.encode(), revision, contents.mime_type
 
     async def _take_server_copy(self, rel: str) -> bool:
-        """Put the server's current version in the local file. False if the server no longer has it."""
+        """Put the server's current version in the local file. False if the server no longer has it.
+
+        A binary file is not copied. It is recorded in `skipped` and left out of the mirror.
+        """
         try:
             data, revision, mime_type = await self._fetch(rel)
+        except _NotText:
+            self.manifest.pop(rel, None)
+            self.skipped.add(rel)
+            return True
         except MCPError:
             self.manifest.pop(rel, None)
             return False
         path = self._path(rel)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
-        self.manifest[rel] = _Entry(revision, _digest(data), mime_type)
+        # Digest what _local_files will read back, with CRLF as LF, so an unchanged file is not pushed.
+        self.manifest[rel] = _Entry(revision, _digest(data.replace(b"\r\n", b"\n")), mime_type)
         return True
 
     def _keep_mine(self, rel: str, data: bytes) -> str:
@@ -143,13 +164,17 @@ class ResourceMirror:
         listed = await self._listing()
         local = self._local_files()
         for rel, (revision, _) in sorted(listed.items()):
+            if rel in self.skipped:
+                continue
             entry = self.manifest.get(rel)
             if entry is not None and revision is not None and revision == entry.revision:
                 continue
             here = local.get(rel)
             if entry is None and here is None:
                 await self._take_server_copy(rel)
-                if not first:
+                if rel in self.skipped:
+                    notes.append(f"{self._show(rel)} is not text, so it is not in the local folder.")
+                elif not first:
                     notes.append(f"{self._show(rel)} was created by someone else and is now here.")
                 continue
             if entry is not None and (here is None or _digest(here) == entry.digest):
@@ -160,9 +185,18 @@ class ResourceMirror:
         for rel in sorted(set(self.manifest) - set(listed)):
             entry = self.manifest.pop(rel)
             here = local.get(rel)
-            if here is not None and _digest(here) == entry.digest:
-                self._path(rel).unlink()
+            if here is None:
+                continue
+            self._path(rel).unlink()
+            if _digest(here) == entry.digest:
                 notes.append(f"{self._show(rel)} was deleted by someone else.")
+            else:
+                # Deleted there, changed here. Keep the agent's version aside so the next push does not recreate it.
+                self.stats["conflicts"] += 1
+                mine = self._keep_mine(rel, here)
+                notes.append(
+                    f"Conflict: {self._show(rel)} was deleted by someone else after you changed it. Yours is in {mine}."
+                )
         return notes
 
     async def push(self) -> list[str]:
@@ -174,7 +208,12 @@ class ResourceMirror:
             if entry is not None and digest == entry.digest:
                 continue
             uri = self._uri(rel)
-            contents = TextContents(text=data.decode(), mime_type=entry.mime_type if entry else None)
+            try:
+                text = data.decode()
+            except UnicodeDecodeError:
+                notes.append(f"{self._show(rel)} is not UTF-8 text, so it was not saved to the server.")
+                continue
+            contents = TextContents(text=text, mime_type=entry.mime_type if entry else None)
             try:
                 if entry is None:
                     result = await self._ops.write(uri, contents, if_none_match="*")

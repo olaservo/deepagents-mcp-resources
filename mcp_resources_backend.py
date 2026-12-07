@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import json
 from collections import Counter
 from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
@@ -57,7 +58,7 @@ from deepagents.backends.utils import (
     slice_read_response,
 )
 from mcp.client.session import ClientSession
-from mcp.client.subscriptions import ResourceUpdated, listen
+from mcp.client.subscriptions import ResourceUpdated, SubscriptionLost, listen
 from mcp.shared.exceptions import MCPError
 from mcp_ext_filesystems import (
     REVISION_META_KEY,
@@ -97,36 +98,47 @@ class WireCall:
     method: str
     uri: str | None
     response_bytes: int
+    """Size of the result as compact JSON, UTF-8. The JSON-RPC envelope is not counted."""
     error: str | None = None
     tool: str | None = None
 
 
 @dataclass
 class WireLog:
-    """Client-side record of every request the backend sends, with the size of each JSON result.
+    """Client-side record of every request the session sends, with the size of each result as compact JSON bytes.
 
-    Set `tool` to tag the calls that follow with the agent tool call that caused them.
+    It wraps the session's dispatcher, so it also sees `subscriptions/listen`, which the SDK sends outside
+    `send_request`. A listen is recorded when it is sent, and its size when the stream ends. Set `tool` to tag the
+    calls that follow with the agent turn or tool call that caused them.
     """
 
     calls: list[WireCall] = field(default_factory=list)
     tool: str | None = None
 
     def attach(self, session: ClientSession) -> None:
-        send = session.send_request
+        dispatcher = session._dispatcher  # pyright: ignore[reportPrivateUsage]
+        send = dispatcher.send_raw_request
 
-        async def recording(request: Any, result_type: Any, *args: Any, **kwargs: Any) -> Any:
-            params = getattr(request, "params", None)
-            uri = getattr(params, "uri", None)
+        async def recording(method: str, params: Any, *args: Any, **kwargs: Any) -> Any:
+            uri = params.get("uri") if isinstance(params, dict) else None
+            call = WireCall(method, uri, 0, None, self.tool)
+            # A listen's response arrives only when the stream ends, so record it when it is sent.
+            early = method == "subscriptions/listen"
+            if early:
+                self.calls.append(call)
             try:
-                result = await send(request, result_type, *args, **kwargs)
+                result = await send(method, params, *args, **kwargs)
             except MCPError as error:
-                self.calls.append(WireCall(request.method, uri, 0, f"{error.code} {error.message}", self.tool))
+                call.error = f"{error.code} {error.message}"
+                if not early:
+                    self.calls.append(call)
                 raise
-            size = len(result.model_dump_json(by_alias=True, exclude_none=True))
-            self.calls.append(WireCall(request.method, uri, size, None, self.tool))
+            call.response_bytes = len(json.dumps(result, separators=(",", ":"), ensure_ascii=False).encode())
+            if not early:
+                self.calls.append(call)
             return result
 
-        session.send_request = recording  # type: ignore[method-assign]
+        dispatcher.send_raw_request = recording
 
 
 class McpResourcesBackend(BackendProtocol):
@@ -253,8 +265,15 @@ class McpResourcesBackend(BackendProtocol):
                 yield self
             finally:
                 self._watch_tg = None
-                self._watched = frozenset()
+                self._stop_stream = None
+                self._unwatch()
                 tg.cancel_scope.cancel()
+
+    def _unwatch(self) -> None:
+        """No stream is watching any more: nothing in the cache can be served without revalidating."""
+        self._watched = frozenset()
+        for entry in self._cache.values():
+            entry.fresh = False
 
     async def _watch(self, uris: Iterable[str]) -> None:
         if self._watch_tg is None or self._watch_lock is None:
@@ -265,28 +284,48 @@ class McpResourcesBackend(BackendProtocol):
                 return
             # A stream's filter is fixed when it opens, and subscriptions are per URI. To watch one more file,
             # open a stream for the larger set, wait for its acknowledgment, then close the old one.
-            stop = await self._watch_tg.start(self._stream, sorted(wanted))
+            stop, honored = await self._watch_tg.start(self._stream, sorted(wanted))
             if self._stop_stream is not None:
                 self._stop_stream.set()
             self._stop_stream = stop
-            self._watched = frozenset(wanted)
+            # Only the URIs the server agreed to report on are watched.
+            self._watched = honored
 
-    async def _stream(self, uris: list[str], *, task_status: anyio.abc.TaskStatus[anyio.Event]) -> None:
+    async def _stream(
+        self, uris: list[str], *, task_status: anyio.abc.TaskStatus[tuple[anyio.Event, frozenset[str]]]
+    ) -> None:
         stop = anyio.Event()
-        async with listen(self._session, resource_subscriptions=uris) as subscription:
-            self.stats["listens"] += 1
-            self.stats["listen_uris"] += len(uris)
-            task_status.started(stop)
-            async with anyio.create_task_group() as tg:
+        acked = False
+        try:
+            async with listen(self._session, resource_subscriptions=uris) as subscription:
+                self.stats["listens"] += 1
+                self.stats["listen_uris"] += len(uris)
+                acked = True
+                task_status.started((stop, frozenset(subscription.honored.resource_subscriptions or ())))
+                async with anyio.create_task_group() as tg:
 
-                async def consume() -> None:
-                    async for event in subscription:
-                        if isinstance(event, ResourceUpdated):
-                            self._on_updated(event.uri)
+                    async def consume() -> None:
+                        try:
+                            async for event in subscription:
+                                if isinstance(event, ResourceUpdated):
+                                    self._on_updated(event.uri)
+                        except SubscriptionLost:
+                            self.stats["streams_lost"] += 1
+                        # The server ended the stream while it was current: stop trusting the cache.
+                        if self._stop_stream is stop:
+                            self.stats["streams_ended"] += 1
+                            self._stop_stream = None
+                            self._unwatch()
+                        tg.cancel_scope.cancel()
 
-                tg.start_soon(consume)
-                await stop.wait()
-                tg.cancel_scope.cancel()
+                    tg.start_soon(consume)
+                    await stop.wait()
+                    tg.cancel_scope.cancel()
+        except SubscriptionLost:
+            self.stats["streams_lost"] += 1
+            if not acked:
+                # Lost before the acknowledgment. Nothing is watched.
+                task_status.started((stop, frozenset()))
 
     def _on_updated(self, uri: str) -> None:
         self.stats["events"] += 1
@@ -337,7 +376,6 @@ class McpResourcesBackend(BackendProtocol):
         self.stats["fetched"] += 1
         entry.fresh = self._fresh_since(uri, changes)
         self._cache[uri] = entry
-        self._seen[uri] = (entry.revision, mime_type)
         return entry
 
     def _remember(self, uri: str, text: str, mime_type: str | None, revision: str, changes: int) -> None:
@@ -358,13 +396,15 @@ class McpResourcesBackend(BackendProtocol):
         return (await self._fetch_rev(path))[0]
 
     async def _fetch_rev(self, path: str) -> tuple[FileData, str | None, str | None]:
-        """Read the whole file. Returns its data, the revision from `contents[]._meta` if any, and its MIME type."""
+        """Read the whole file. Returns its data, the revision from `contents[]._meta` if any, and its MIME type.
+
+        It does not record the revision for `write_file`. Only `aread` and the backend's own writes do, because
+        grep and downloads do not show the agent the file.
+        """
         result = await self._session.read_resource(self._uri(path))
         contents = result.contents[0]
         revision = (contents.meta or {}).get(REVISION_META_KEY)
         self._reads_carry_revision = revision is not None
-        if revision is not None:
-            self._seen[self._uri(path)] = (revision, contents.mime_type)
         if isinstance(contents, TextResourceContents):
             return create_file_data(contents.text), revision, contents.mime_type
         return create_file_data(contents.blob, encoding="base64"), revision, contents.mime_type
@@ -379,7 +419,12 @@ class McpResourcesBackend(BackendProtocol):
             result = await self._ops.read_range(uri, offset, limit)
         except OperationNotSupported:
             return None
-        self._seen[uri] = (result.revision, result.contents.mime_type)
+        # A partial read at a newer revision does not vouch for the rest of the file. Record it only for a file
+        # with no recorded revision, or when it covered the whole file. Otherwise the next write_file fails as
+        # changed, which clears the record.
+        whole = offset == 0 and result.next_offset is None
+        if uri not in self._seen or whole:
+            self._seen[uri] = (result.revision, result.contents.mime_type)
         if result.total_lines == 0:
             return ReadResult(file_data=create_file_data(""))
         if offset >= result.total_lines:
@@ -401,9 +446,9 @@ class McpResourcesBackend(BackendProtocol):
             try:
                 children = await self._ops.read_directory(self._uri(path))
             except ResourceNotFound:
-                return LsResult(error=f"Error: Directory '{path}' not found")
+                return LsResult(error=f"Directory '{path}' not found")
             except MCPError as error:
-                return LsResult(error=f"Error: {error.message}")
+                return LsResult(error=error.message)
             entries = [self._info(p, r) for r in children if (p := self._path(r.uri)) is not None]
             return LsResult(entries=entries)
 
@@ -429,11 +474,20 @@ class McpResourcesBackend(BackendProtocol):
                 ranged = await self._read_lines(file_path, offset, limit)
                 if ranged is not None:
                     return ranged
-            file_data = (await self._read_tracked(file_path)).data if self._caching else await self._fetch(file_path)
+            uri = self._uri(file_path)
+            if self._caching:
+                entry = await self._read_tracked(file_path)
+                file_data = entry.data
+                self._seen[uri] = (entry.revision, entry.mime_type)
+            else:
+                file_data, revision, mime_type = await self._fetch_rev(file_path)
+                if revision is not None:
+                    self._seen[uri] = (revision, mime_type)
         except MCPError as error:
+            # deepagents adds "Error: " to read, ls and glob errors itself.
             if error.code == INVALID_PARAMS:
-                return ReadResult(error=f"Error: File '{file_path}' not found")
-            return ReadResult(error=f"Error: {error.message}")
+                return ReadResult(error=f"File '{file_path}' not found")
+            return ReadResult(error=error.message)
         if file_data["encoding"] == "base64":
             return ReadResult(file_data=file_data)
         return slice_read_response(file_data, offset, limit)
@@ -480,7 +534,7 @@ class McpResourcesBackend(BackendProtocol):
         try:
             candidates = await self._files_under(path)
         except MCPError as error:
-            return GlobResult(error=f"Error: {error.message}")
+            return GlobResult(error=error.message)
         matches = [self._info(p, r) for p, r in candidates.items() if matcher(_relative_to_root(p, root))]
         return GlobResult(matches=matches)
 
@@ -506,11 +560,16 @@ class McpResourcesBackend(BackendProtocol):
             else:
                 try:
                     result = await self._ops.write(uri, contents, if_none_match="*")
-                except AlreadyExists as taken:
-                    # deepagents' write overwrites. Overwrite the revision the server just reported.
+                except AlreadyExists:
+                    # deepagents' write overwrites. Stat for the MIME type, since a write replaces it too, and
+                    # overwrite that revision.
                     self.stats["blind_overwrites"] += 1
+                    stat = await self._ops.stat(uri)
+                    mime_type = stat.resource.mime_type
                     try:
-                        result = await self._ops.write(uri, contents, if_match=taken.current_revision)
+                        result = await self._ops.write(
+                            uri, TextContents(text=content, mime_type=mime_type), if_match=stat.revision
+                        )
                     except RevisionMismatch:
                         return WriteResult(
                             error=f"Error: '{file_path}' changed during the write. Read it and try again."
@@ -609,31 +668,48 @@ class McpResourcesBackend(BackendProtocol):
     async def adelete(self, file_path: str) -> DeleteResult:
         if not self.writable:
             return DeleteResult(error="Error: read-only. The MCP server does not support resources/delete.")
-        try:
-            stat = await self._ops.stat(self._uri(file_path))
-        except ResourceNotFound:
-            return DeleteResult(error=f"Error: '{file_path}' not found")
-        except MCPError as error:
-            return DeleteResult(error=f"Error: {error.message}")
-        if stat.resource.mime_type != DIRECTORY_MIME_TYPE:
+        uri = self._uri(file_path)
+        revision = None
+        if uri not in self._seen:
             try:
-                await self._ops.delete(self._uri(file_path), if_match=stat.revision)
+                stat = await self._ops.stat(uri)
+            except ResourceNotFound:
+                return DeleteResult(error=f"Error: '{file_path}' not found")
             except MCPError as error:
-                return DeleteResult(error=_refused(error))
-            self._forget_under(self._uri(file_path))
-            return DeleteResult(path=file_path)
+                return DeleteResult(error=f"Error: {error.message}")
+            if stat.resource.mime_type == DIRECTORY_MIME_TYPE:
+                return await self._delete_tree(file_path)
+            revision = stat.revision
+        error = await self._delete_file(uri, revision)
+        return DeleteResult(error=error) if error else DeleteResult(path=file_path)
+
+    async def _delete_file(self, uri: str, stat_revision: str | None = None) -> str | None:
+        """Delete one file, conditional on the revision the agent read or wrote, else on a stat."""
+        seen = self._seen.get(uri)
+        try:
+            revision = seen[0] if seen else stat_revision or (await self._ops.stat(uri)).revision
+            await self._ops.delete(uri, if_match=revision)
+        except (RevisionMismatch, ResourceNotFound):
+            self._forget_under(uri)
+            if seen is None:
+                return f"Error: '{uri}' changed during the delete. Try again."
+            self.stats["stale_deletes_refused"] += 1
+            return CHANGED_SINCE_READ
+        except MCPError as error:
+            return _refused(error)
+        self._forget_under(uri)
+        return None
+
+    async def _delete_tree(self, file_path: str) -> DeleteResult:
         # deepagents deletes recursively. The strawman deletes one resource, so delete each file under the directory.
         try:
             targets = list(await self._files_under(file_path))
         except MCPError as error:
             return DeleteResult(error=f"Error: {error.message}")
         for target in targets:
-            uri = self._uri(target)
-            try:
-                target_stat = await self._ops.stat(uri)
-                await self._ops.delete(uri, if_match=target_stat.revision)
-            except MCPError as error:
-                return DeleteResult(error=_refused(error))
+            error = await self._delete_file(self._uri(target))
+            if error:
+                return DeleteResult(error=f"{error} Deleting {file_path} stopped at {target}.")
         self._forget_under(self._uri(file_path))
         return DeleteResult(path=file_path)
 
@@ -668,6 +744,7 @@ class McpResourcesBackend(BackendProtocol):
             except (MCPError, binascii.Error) as error:
                 responses.append(FileUploadResponse(path=path, error=str(error)))
                 continue
+            self._forget_under(uri)
             responses.append(FileUploadResponse(path=path))
         return responses
 

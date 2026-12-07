@@ -124,6 +124,11 @@ class SkillsBackend(McpResourcesBackend):
 
     # Verified reads
 
+    @property
+    def _range_read(self) -> bool:
+        # A partial read cannot be checked against the entry's digest, so every read is whole.
+        return False
+
     async def _fetch_rev(self, path: str) -> tuple[FileData, str | None, str | None]:
         uri = self._uri(path)
         expected = self._manifest.get(uri)

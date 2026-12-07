@@ -80,14 +80,15 @@ async def test_watching_serves_fresh_hits_and_sees_other_writers() -> None:
         async with agent_a.watching():
             await agent_a.aread("/themes.md")
             await agent_a.aread("/themes.md")
-            assert methods(log) == ["stat", "read"]
+            # The log records the listen request when it is sent.
+            assert methods(log) == ["subscriptions/listen", "stat", "read"]
             assert agent_a.stats["hits"] == 1 and agent_a.stats["listens"] == 1
 
             await agent_b.aedit("/themes.md", "## Themes\n", "## Themes\n\n- export timeouts (b)\n")
             await until(lambda: agent_a.stats["events"] == 1)
             text = (await agent_a.aread("/themes.md")).file_data["content"]  # type: ignore[index]
     assert "export timeouts (b)" in text
-    assert methods(log) == ["stat", "read", "stat", "read"]
+    assert methods(log) == ["subscriptions/listen", "stat", "read", "stat", "read"]
 
 
 async def test_unwatched_hits_revalidate_with_stat() -> None:

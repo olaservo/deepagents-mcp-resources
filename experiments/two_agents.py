@@ -22,17 +22,15 @@ from contextlib import AsyncExitStack
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
-from uuid import UUID
 
 import anyio
 from deepagents import create_deep_agent
 from deepagents.backends import CompositeBackend, StateBackend
 from langchain_anthropic import ChatAnthropic
-from langchain_core.callbacks import AsyncCallbackHandler
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from mcp.client.client import Client
 
-from experiments.live import EFFORT, MODEL, cost, text_of, usage_of
+from experiments.live import EFFORT, MODEL, TurnTagger, cost, text_of, usage_of
 from fixtures.servers import content_server, thread_server
 from mcp_resources_backend import McpResourcesBackend, WireLog
 
@@ -62,21 +60,6 @@ AGENTS = {
         "change": "Mark T-102 as in progress by changing its status line to `status: in progress`.",
     },
 }
-
-
-class TurnTagger(AsyncCallbackHandler):
-    """Tag each wire log with the agent's model turn. Subagent model calls count as turns too."""
-
-    def __init__(self, logs: list[WireLog]) -> None:
-        self.logs = logs
-        self.turn = 0
-
-    async def on_chat_model_start(
-        self, serialized: dict[str, Any], messages: list[list[BaseMessage]], *, run_id: UUID, **kwargs: Any
-    ) -> None:
-        self.turn += 1
-        for log in self.logs:
-            log.tool = f"turn{self.turn}"
 
 
 def sts_lines(session_id: str, title: str, messages: list[BaseMessage], started_ms: int) -> list[dict[str, Any]]:

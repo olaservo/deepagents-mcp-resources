@@ -18,7 +18,7 @@ This is an experiment, built to see what that proposal looks like from an agent 
 
 On in-process test servers, with a scripted model and with `claude-opus-5-5`:
 
-- A five-line `read_file` fetches the whole file: 3,475 bytes on the wire for a 312-character result. With a line-range read (`resources/range/read`, an addition tried here) it was 502 bytes. In every live run the model read whole files anyway.
+- A five-line `read_file` fetches the whole file: 3,475 bytes on the wire for a 312-character result. With a line-range read (`resources/range/read`, an addition tried here) it was 526 bytes. In every live run the model read whole files anyway.
 - An edit takes three calls, `stat`, `read` and `write`, because read results carry no revision. With the revision in read results it takes two.
 - With two agents sharing a file, the revision preconditions caught a real write conflict in both cache runs. The backend reread and retried, and the model never saw it.
 - Agents found out a folder was read-only only by trying to write to it. The proposal has no way to say so up front yet.

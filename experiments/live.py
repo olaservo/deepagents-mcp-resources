@@ -48,17 +48,32 @@ TASK = (
 
 
 class TurnTagger(AsyncCallbackHandler):
-    """Tag wire calls with the model turn whose tool calls caused them. Tool calls in one turn may run in parallel."""
+    """Tag wire calls with the main agent's model turn whose tool calls caused them.
 
-    def __init__(self, log: WireLog) -> None:
-        self.log = log
+    Only the main agent's model calls count. A subagent's calls run in a nested graph (a `|` in
+    `langgraph_checkpoint_ns`), and middleware model calls run outside the `model` node, so neither moves the turn.
+    Wire calls made while a subagent works are tagged with the main turn whose `task` call started it.
+    """
+
+    def __init__(self, logs: list[WireLog]) -> None:
+        self.logs = logs
         self.turn = 0
 
     async def on_chat_model_start(
-        self, serialized: dict[str, Any], messages: list[list[BaseMessage]], *, run_id: UUID, **kwargs: Any
+        self,
+        serialized: dict[str, Any],
+        messages: list[list[BaseMessage]],
+        *,
+        run_id: UUID,
+        metadata: dict[str, Any] | None = None,
+        **kwargs: Any,
     ) -> None:
+        meta = metadata or {}
+        if meta.get("langgraph_node") != "model" or "|" in str(meta.get("langgraph_checkpoint_ns", "")):
+            return
         self.turn += 1
-        self.log.tool = f"turn{self.turn}"
+        for log in self.logs:
+            log.tool = f"turn{self.turn}"
 
 
 def cost(usage: dict[str, int]) -> float:
@@ -146,7 +161,7 @@ async def run(name: str, server: MCPServer) -> dict[str, Any]:
         agent = create_deep_agent(model=model, backend=backend)
         result = await agent.ainvoke(
             {"messages": [{"role": "user", "content": TASK}]},
-            config={"callbacks": [TurnTagger(log)], "recursion_limit": 60},
+            config={"callbacks": [TurnTagger([log])], "recursion_limit": 60},
         )
 
     messages: list[BaseMessage] = result["messages"]

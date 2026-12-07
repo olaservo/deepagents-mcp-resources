@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 from mcp.client.client import Client
+from mcp_ext_filesystems import TextContents
+from mcp_ext_filesystems.wire import BlobContents
 
 from fixtures.servers import content_server, thread_server
 from mirror import MINE, ResourceMirror
@@ -89,3 +91,49 @@ async def test_pull_without_revisions_in_reads(tmp_path: Path) -> None:
     ]
     # The second sync found every listed revision unchanged and read nothing.
     assert mirror.stats["reads"] == 5
+
+
+async def test_crlf_on_the_server_is_not_pushed_back(tmp_path: Path) -> None:
+    server, store = await thread_server(revisions=True)
+    uri = "mem://thread/crlf.md"
+    await store.write(uri, TextContents(text="a\r\nb\r\n", mime_type="text/markdown"), None)
+    async with Client(server) as client:
+        mirror = ResourceMirror(client.session, "mem://thread", tmp_path, "thread/")
+        await mirror.sync()
+        await mirror.sync()
+    assert mirror.stats["updates"] == 0
+    assert await store.text(uri) == "a\r\nb\r\n"
+
+
+async def test_a_binary_file_is_skipped_and_the_rest_syncs(tmp_path: Path) -> None:
+    server, store = await thread_server(revisions=True)
+    await store.write("mem://thread/logo.png", BlobContents(blob="iVBORw0KGgo=", mime_type="image/png"), None)
+    async with Client(server) as client:
+        mirror = ResourceMirror(client.session, "mem://thread", tmp_path, "thread/")
+        await mirror.sync()
+        notes = await mirror.sync()
+    assert (tmp_path / "themes.md").exists() and not (tmp_path / "logo.png").exists()
+    assert mirror.skipped == {"logo.png"} and notes == []
+
+
+async def test_deleted_there_and_changed_here_is_a_conflict(tmp_path: Path) -> None:
+    server, store = await thread_server(revisions=True)
+    uri = "mem://thread/themes.md"
+    async with Client(server) as client:
+        mirror = ResourceMirror(client.session, "mem://thread", tmp_path, "thread/")
+        await mirror.sync()
+        themes = tmp_path / "themes.md"
+        themes.write_text(themes.read_text() + "- Safari SSO (a)\n")
+        await store.delete(uri, (await store.stat(uri)).revision)
+        notes = await mirror.pull()
+        assert await mirror.push() == []
+    assert any(n.startswith("Conflict:") for n in notes)
+    assert not themes.exists() and (tmp_path / f"themes.md{MINE}").exists()
+    assert mirror.stats["creates"] == 0
+
+
+async def test_a_missing_root_mirrors_as_empty(tmp_path: Path) -> None:
+    server, _ = await thread_server(revisions=True)
+    async with Client(server) as client:
+        mirror = ResourceMirror(client.session, "mem://empty", tmp_path, "empty/")
+        assert await mirror.sync() == []
