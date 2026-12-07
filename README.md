@@ -10,9 +10,9 @@ backend = CompositeBackend(
 agent = create_deep_agent(model=model, backend=backend)
 ```
 
-Against a server with only core `resources/list` and `resources/read`, the backend is read-only. Against a server that advertises the [Resource operations](../../../docs/proposals/resource-operations.md) extension, `ls` uses `resources/directory/read`, and writes, edits and deletes use `resources/stat`, `resources/write` and `resources/delete` with revision preconditions.
+Against a server with only core `resources/list` and `resources/read`, the backend is read-only. Against a server that advertises the [Resource operations](https://github.com/modelcontextprotocol/experimental-ext-filesystems/blob/main/docs/proposals/resource-operations.md) extension, `ls` uses `resources/directory/read`, and writes, edits and deletes use `resources/stat`, `resources/write` and `resources/delete` with revision preconditions.
 
-**Status:** Experimental. This branch tries things beyond the strawman, including two additions to [`python/sdk/`](../../sdk/) described below. Parts may be split off for review later.
+**Status:** Experimental. An experiment for the [MCP Filesystems Working Group](https://github.com/modelcontextprotocol/experimental-ext-filesystems), kept outside the WG repo. It runs against the WG's prototype SDK (`python/sdk/` there), pinned in `pyproject.toml` to the [`sdk/read-revision-range-read`](https://github.com/modelcontextprotocol/experimental-ext-filesystems/tree/sdk/read-revision-range-read) branch, which adds two things beyond the strawman (below) on top of a client fix from [`sdk/directory-read-either-extension`](https://github.com/modelcontextprotocol/experimental-ext-filesystems/tree/sdk/directory-read-either-extension). "The proposal" below is the WG's [Resource operations strawman](https://github.com/modelcontextprotocol/experimental-ext-filesystems/blob/main/docs/proposals/resource-operations.md), and PS*n* is a [problem statement](https://github.com/modelcontextprotocol/experimental-ext-filesystems/blob/main/docs/problem-statements.md).
 
 ## How each tool maps
 
@@ -30,7 +30,7 @@ The backend is async only. Run the agent with `ainvoke` or `astream`.
 
 ## Additions to the strawman
 
-Both are on this branch only, to measure what they save:
+Both are on the pinned SDK branch only, to measure what they save:
 
 - **Revision in read results.** `ResourceStore` gets a `read` method that returns contents and revision together. `servers.py`'s `RevisionedReads` serves `resources/read` from the store with the revision in `contents[]._meta`. It overrides `MCPServer.read_resource`, because an extension cannot add per-read `_meta` ("SDK extension points" 3 in the proposal).
 - **`resources/range/read`.** `ResourceOperations(range_read=True)` advertises `rangeRead` and serves `{uri, lines: {offset, limit}, ifMatch?}`. The result has the lines, the revision, `totalLines`, `size` and `nextOffset`. `ifMatch` pins a sequence of partial reads to one revision. Lines are what agents' file tools count (PS3 lists bytes, lines and cursors as options).

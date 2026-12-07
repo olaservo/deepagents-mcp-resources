@@ -1,5 +1,5 @@
 [project]
-name = "mcp-ext-filesystems-deepagents-example"
+name = "deepagents-mcp-resources"
 version = "0.0.0"
 description = "A deepagents backend over MCP Resources, using the Resource operations prototype when the server offers it"
 # 3.12 is fast-agent-mcp's floor, supported until 2028-10-31.
@@ -18,7 +18,8 @@ dev = ["pytest", "anyio", "ruff"]
 package = false
 
 [tool.uv.sources]
-mcp-ext-filesystems = { path = "../../sdk", editable = true }
+# The WG prototype SDK at the sdk/read-revision-range-read branch: the directoryRead fix and the two read additions.
+mcp-ext-filesystems = { git = "https://github.com/modelcontextprotocol/experimental-ext-filesystems", rev = "550fb788ccb9be8fe698979e217cb33b8a25cbab", subdirectory = "python/sdk" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
